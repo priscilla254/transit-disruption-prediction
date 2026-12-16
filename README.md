@@ -1,5 +1,7 @@
 # Transit disruption prediction
 
+Predicts whether a Berlin S-Bahn trip will be delayed by 6 or more minutes, using only information known before departure. On a later held-out window (November–December, 21,426 trips) the shipped model scores a delayed-class F1 of **0.862** (95% interval 0.844 to 0.879), and **0.717** on ordinary days with no strike, incident or event. The data is synthetic; read the note below before using any number here.
+
 **Synthetic data.** The Berlin S-Bahn punctuality records used in this project are synthetic. They are not official S-Bahn Berlin or Deutsche Bahn operational data. Delays, cancellations, incidents, weather, events, and strikes in this dataset do not describe real service. Do not use results from this project to judge actual punctuality or to make operational decisions.
 
 ## Problem
@@ -38,6 +40,17 @@ January–October (109,485 trips) is the development block. A 5-fold `TimeSeries
 
 The shipped classifier is the unweighted tree set in `reports/optuna/baseline_params.json`. It is fit once on January–October and scored once on November–December (21,426 trips). The operating cutoff, 0.30, is the delayed-class F1 peak on pooled out-of-fold predictions from January–October. The full account is in `docs/model_card.md`. The plots are in `notebooks/03_evaluation.ipynb`.
 
+Four ways of handling the 32 to 1 imbalance were compared on the same January–October search and the same November–December holdout, each logged as an MLflow run. Test F1 is at a 0.5 cutoff.
+
+| Method | Development F1 | Test F1 |
+|---|---:|---:|
+| No weighting (shipped) | 0.297 | 0.874 |
+| Class weights | 0.379 | 0.818 |
+| Class weights, threshold sweep | 0.634 | 0.818 |
+| Class weights plus resampling | 0.435 | 0.734 |
+
+Weighting and resampling raised development F1 but lowered test F1. For resampling, the model card ties this to the strike cold-start: the first fold trains before any strike, so copying delayed rows cannot teach it. Development F1 is the mean of five fold scores, except the threshold-sweep row, which is one pooled score on stitched out-of-fold predictions, so the rows are not directly comparable. Details are in `docs/model_card.md`.
+
 Leakage columns stay off the model: the delay label, `delay_minutes`, cancellation, the trip id, and the two delay proxies. `scheduled_departure_time` and the station and line names are also excluded. Lags use only earlier departures.
 
 ## Results
@@ -72,7 +85,7 @@ The interval resamples the 21,426 scored holdout rows 1,000 times and leaves the
 
 RMSE is much larger than MAE because a few large misses, likely the strike-day delays, are squared and dominate the average. Most trips are predicted within a minute or two. Slices, the 0.30 cutoff, and TreeSHAP cover the classifier. They do not cover the minute model.
 
-Ordinary days, with no strike, incident, or event, have delayed-class F1 0.717 and hold 126 of the 162 false alarms and 86 of the 91 misses. Strike days (565 trips, 93.6% delayed) have F1 0.962.
+Ordinary days, with no strike, incident, or event, have delayed-class F1 0.717 and hold 126 of the 162 false alarms and 86 of the 91 misses. Strike days (565 trips, 93.6% delayed) have F1 0.962. The delay rate is 529 of 565 trips on strike days against 355 of 20,853 on ordinary days (1.7%); a two-sided two-proportion z-test gives z = 108.4, and the p-value underflows to 0. The result is stored in `reports/evaluation/uncertainty.json`.
 
 | Slice | Trips | Delay rate | Precision | Recall | F1 | False alarms | Missed delays |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -123,7 +136,7 @@ python -m sbahn.predict --input data/processed/trips_features.parquet --output r
 
 The same steps are targets in the `Makefile` (`interim`, `data`, `features`, `evaluate`, `slices`, `shap`, `predict`). `make pipeline` runs those stages and also `make train`. `make train` is the 40-trial search. It writes `reports/optuna/best_params.json`. The shipped model stays the unweighted file `reports/optuna/baseline_params.json`. `make evaluate` reads that baseline file.
 
-Docker runs the evaluation path from the saved baseline. Mount the SQLite directory read-only:
+Docker runs the evaluation path from the saved baseline, through `pipeline.sh`: the same stages as `make pipeline`, without the 40-trial search. Mount the SQLite directory read-only:
 
 ```powershell
 docker build -t sbahn .
